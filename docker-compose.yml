@@ -1,0 +1,162 @@
+version: '3.8'
+
+services:
+  # RabbitMQ Message Broker
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: nutrition-rabbitmq
+    ports:
+      - "5672:5672"   # AMQP port
+      - "15672:15672" # Management UI
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: rabbitmq-diagnostics -q ping
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - nutrition-network
+
+  # Auth Service
+  auth-service:
+    build:
+      context: ./services/auth-service
+      dockerfile: Dockerfile
+    container_name: nutrition-auth-service
+    ports:
+      - "8001:8001"
+    environment:
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}
+      - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
+      - SERVICE_PORT=8001
+    networks:
+      - nutrition-network
+    restart: unless-stopped
+
+  # Nutrition Service
+  nutrition-service:
+    build:
+      context: ./services/nutrition-service
+      dockerfile: Dockerfile
+    container_name: nutrition-nutrition-service
+    ports:
+      - "8002:8002"
+    environment:
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - SERVICE_PORT=8002
+    depends_on:
+      - auth-service
+    networks:
+      - nutrition-network
+    restart: unless-stopped
+
+  # AI Service
+  ai-service:
+    build:
+      context: ./services/ai-service
+      dockerfile: Dockerfile
+    container_name: nutrition-ai-service
+    ports:
+      - "8003:8003"
+    environment:
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - SERVICE_PORT=8003
+    depends_on:
+      - auth-service
+    networks:
+      - nutrition-network
+    restart: unless-stopped
+
+  # Recipe Service
+  recipe-service:
+    build:
+      context: ./services/recipe-service
+      dockerfile: Dockerfile
+    container_name: nutrition-recipe-service
+    ports:
+      - "8004:8004"
+    environment:
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - SERVICE_PORT=8004
+    depends_on:
+      - auth-service
+    networks:
+      - nutrition-network
+    restart: unless-stopped
+
+  # Notification Service
+  notification-service:
+    build:
+      context: ./services/notification-service
+      dockerfile: Dockerfile
+    container_name: nutrition-notification-service
+    ports:
+      - "8005:8005"
+    environment:
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - SERVICE_PORT=8005
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      auth-service:
+        condition: service_started
+    networks:
+      - nutrition-network
+    restart: unless-stopped
+
+  # API Gateway
+  api-gateway:
+    build:
+      context: ./services/api-gateway
+      dockerfile: Dockerfile
+    container_name: nutrition-api-gateway
+    ports:
+      - "8000:8000"
+    environment:
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - NUTRITION_SERVICE_URL=http://nutrition-service:8002
+      - AI_SERVICE_URL=http://ai-service:8003
+      - RECIPE_SERVICE_URL=http://recipe-service:8004
+      - NOTIFICATION_SERVICE_URL=http://notification-service:8005
+      - SERVICE_PORT=8000
+    depends_on:
+      - auth-service
+      - nutrition-service
+      - ai-service
+      - recipe-service
+      - notification-service
+    networks:
+      - nutrition-network
+    restart: unless-stopped
+
+  # Frontend (Next.js)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: nutrition-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000/api
+    depends_on:
+      - api-gateway
+    networks:
+      - nutrition-network
+    restart: unless-stopped
+
+networks:
+  nutrition-network:
+    driver: bridge
+
+volumes:
+  rabbitmq-data:
